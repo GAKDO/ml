@@ -44,6 +44,23 @@ python -m trace_ml
 
 AI가 아예 못 잡은 흠집은 이 사진들에 라벨이 없으므로 val로는 쓰지 않습니다. 평가는 지금처럼 검증 기기 3대로 합니다.
 
+### 학습 인자 자동 탐색(Optuna, 12/2)
+
+v001~v004의 학습 인자(에포크·학습률·백본 고정·증강 6종)는 사람이 한 번에 하나씩 바꿔 가며 골랐습니다. `trace-ml tune`은 이것을 Optuna(TPE)로 자동으로 고릅니다.
+
+```powershell
+trace-ml tune search --data $HOME\.cache\trace-ml\datasets\v004-tile640 --base D:\trace\pretrain\aihub\runs\pretrain\weights\best.pt --out D:\trace\tune\v004 --trials 20 --hours 6
+trace-ml tune final  --data $HOME\.cache\trace-ml\datasets\v004-tile640 --base D:\trace\pretrain\aihub\runs\pretrain\weights\best.pt --out D:\trace\tune\v004
+trace-ml tune args   --out D:\trace\tune\v004
+```
+
+- **검증 기기 3대(MB04·MB13·MB16)는 탐색에 쓰지 않습니다.** 탐색 점수는 train 기기 중 MB07·MB09·MB10을 떼어 낸 탐색용 검증(`holdout/`, 하드 링크)으로만 매깁니다. `final`이 고른 인자로 train 전체를 다시 학습한 뒤에야 원래 val로 재므로, 게이트에 들어가는 숫자가 탐색으로 부풀지 않습니다.
+- 점수는 `0.5 × 기기 면 균형 정확도 + 0.5 × 사진 F1`(conf 0.25, `evaluate`와 같은 계산)입니다. mAP가 아니라 부스가 내는 판정으로 고릅니다.
+- 첫 시도는 v004의 학습 인자 그대로라서, 같은 조건에서 기존 설정과 탐색 결과를 바로 비교할 수 있습니다.
+- 탐색 공간: optimizer(auto·SGD·AdamW), lr0, freeze(0·5·10), cos_lr, weight_decay, degrees, scale, hsv_v, flipud, mosaic, mixup, copy_paste. 에포크 상한 30, patience 10, seed 0.
+- 기록은 `study.db`(끊겨도 같은 명령으로 이어 감), `trials.csv`(모든 시도), `best.json`(가장 좋은 시도와 `trace-ml train` 옵션), `eval-final.json`(게이트 입력)입니다.
+- 자동 재학습 설정(`D:\trace\models\auto.json`)에 `"tuneResult": "D:\\trace\\tune\\v004\\best.json"`을 넣으면 `retrain auto`의 이어 학습이 고른 인자를 씁니다. `trainArgs`와 겹치는 인자는 탐색 결과가 이깁니다.
+
 ## 탐지 모델 실험 기록
 
 대회 모델은 **v004**(YOLO11m-seg, AI Hub 사전학습 → 부스 사진 미세조정 + 증강)이고, 11/19 본선까지 바꾸지 않습니다. 모델은 mAP가 아니라 부스가 실제로 내는 판정, 곧 "이 면에 흠집이 있나"로 고릅니다. 자세한 측정 조건과 원자료는 [docs contest/metrics/M3.md](https://github.com/GAKDO/docs/blob/main/contest/metrics/M3.md)에 있습니다.
