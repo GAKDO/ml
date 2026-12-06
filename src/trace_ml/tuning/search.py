@@ -281,10 +281,19 @@ def search(split: HoldoutSplit, out: Path, train_eval: TrainEval, *, trials: int
     # 점수는 같은 조건끼리만 비교할 수 있다. 조건이 다르면 같은 study를 이어 쓰지 않는다
     conditions = {k: meta.get(k) for k in ("data", "base", "epochs", "patience", "holdout")}
     saved = study.user_attrs.get("conditions")
-    if saved is None:  # 새 study, 또는 조건을 저장하기 전(12/2)에 만든 study
+    if saved is None and study.trials:
+        # 조건을 study에 저장하기 전(12/2)에 만든 study: 그때 함께 남긴 best.json의 조건과 비교한다
+        best_json = out / "best.json"
+        if not best_json.is_file():
+            raise TuneError(f"{out}의 기존 탐색 조건을 알 수 없음(best.json 없음): 새 --out 폴더를 주세요")
+        old = json.loads(best_json.read_text(encoding="utf-8"))
+        saved = {k: old.get(k) for k in conditions}
+    if saved is None:
         study.set_user_attr("conditions", conditions)
     elif saved != conditions:
         raise TuneError(f"{out}의 탐색 조건이 다름(저장 {saved}, 지금 {conditions}): 새 --out 폴더를 주세요")
+    else:
+        study.set_user_attr("conditions", conditions)
     if with_baseline and not study.trials:
         study.enqueue_trial({k: v for k, v in BASELINE.items()}, user_attrs={"baseline": True})
 

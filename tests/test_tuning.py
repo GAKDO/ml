@@ -198,3 +198,27 @@ def test_final은_modelVersion이_없으면_학습하지_않는다(tmp_path: Pat
     ns = argparse.Namespace(command="final", out=tmp_path, data=tmp_path, base=base, holdout=["MB07"], trials=1,
                             hours=None, epochs=1, patience=1, model_version=None)
     assert tune_cli.run(ns, lambda *a: pytest.fail("학습하면 안 됨")) == 1
+
+
+# [상황] 조건을 study에 저장하기 전에 만든 탐색 폴더를 다른 에포크로 이어 가려 한다.
+# [기대] 그때 남긴 best.json의 조건과 비교해 다르면 멈추고, 같으면 이어 간다. best.json도 없으면 멈춘다.
+def test_조건을_저장하기_전_study는_best_json의_조건과_비교한다(tmp_path: Path):
+    import optuna
+
+    src = tile_dataset(tmp_path / "v004")
+    split = make_holdout(src, tmp_path / "tune" / "holdout", ["MB07", "MB10"])
+    seen: list[tuple[dict[str, Any], Path]] = []
+    search(split, tmp_path / "tune", fake_train_eval(seen), trials=2, timeout=None, meta={"epochs": 30})
+    storage = f"sqlite:///{(tmp_path / 'tune' / 'study.db').as_posix()}"
+    optuna.delete_study(study_name="tune", storage=storage)  # 옛 study처럼 조건 없이 다시 만든다
+    old = optuna.create_study(study_name="tune", storage=storage, direction="maximize")
+    old.enqueue_trial(dict(BASELINE))
+    old.optimize(lambda tr: 0.5, n_trials=1)
+    with pytest.raises(TuneError, match="탐색 조건이 다름"):
+        search(split, tmp_path / "tune", fake_train_eval(seen), trials=3, timeout=None, meta={"epochs": 60})
+    search(split, tmp_path / "tune", fake_train_eval(seen), trials=2, timeout=None, meta={"epochs": 30})
+    (tmp_path / "tune" / "best.json").unlink()
+    optuna.delete_study(study_name="tune", storage=storage)
+    optuna.create_study(study_name="tune", storage=storage, direction="maximize").optimize(lambda tr: 0.5, n_trials=1)
+    with pytest.raises(TuneError, match="best.json 없음"):
+        search(split, tmp_path / "tune", fake_train_eval(seen), trials=3, timeout=None, meta={"epochs": 30})
