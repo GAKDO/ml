@@ -73,6 +73,7 @@ class AutoConfig:
     workRoot: str                         # 실행마다 <workRoot>/<시각>/ 폴더가 생김
     modelName: str = "yolo11m-aihub-rv"
     trainArgs: list[str] = field(default_factory=lambda: ["--tile", "640"])
+    tuneResult: str | None = None         # trace-ml tune search의 best.json. 주면 고른 학습 인자가 trainArgs를 덮어씀
     minPhotos: int = 120
     minConfirmed: int = 20
     reviewSsh: Target | None = None       # 학교 서버(검수 CSV를 받는 곳). 없으면 CAPTURE_DATABASE_URL
@@ -310,9 +311,15 @@ def _auto(cfg: AutoConfig, reg: ModelRegistry, env: Mapping[str, str], runner: R
 
     registered: list[Path] = []
 
+    train_args = list(cfg.trainArgs)
+    if cfg.tuneResult:
+        from ..tuning.search import merge_train_args
+        train_args = merge_train_args(train_args, Path(cfg.tuneResult))
+        extra["trainArgs"] = train_args
+
     def train() -> str:
         code, out, err = runner(trace_ml("train", cfg.dataset, "--base", str(base), "--model-name", cfg.modelName,
-                                    "--extra-train", str(review), *cfg.trainArgs))
+                                    "--extra-train", str(review), *train_args))
         _check((code, out, err), "train")
         m = _REGISTERED.search(out)
         if not m:

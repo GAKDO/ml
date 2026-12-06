@@ -13,6 +13,7 @@
     trace-ml models list          모델 → 데이터셋 버전
     trace-ml evaluate --weights best.pt --data <타일 폴더>   기기 면 판정(문제 있음/없음) 정확도
     trace-ml pretrain scan|build|train   AI Hub 등 공개 데이터로 사전 학습(부스 학습의 --base)
+    trace-ml tune split|search|final|args   Optuna로 학습 인자 탐색(train 기기 일부로만 점수), 고른 인자로 최종 학습
     trace-ml rehearse             사진 없이 합성 사진으로 학습→ONNX→model.json 끝까지 시험(로컬만)
     trace-ml inspect worker       inspect-worker(ML2): 정합·펼친 면·텍스처 → trace.inspect.completed
     trace-ml align photo|eval|pair    윤곽 4점 정합 확인·정합 오차(px·mm) 재기
@@ -39,6 +40,7 @@ from .pretrain import cli as pretrain_cli
 from .retrain import cli as retrain_cli
 from .store import StoreError
 from .training import cli as training_cli
+from .tuning import cli as tuning_cli
 
 
 def make_client(settings: Settings) -> LabelStudio:
@@ -120,6 +122,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None,
     inspect_cli.add_parsers(sub)
     pretrain_cli.add_parsers(sub)
     retrain_cli.add_parsers(sub)
+    tuning_cli.add_parsers(sub)
     args = parser.parse_args(args_list)
     environ = os.environ if env is None else env
     if args.tool == "labelstudio":
@@ -132,6 +135,8 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None,
         return retrain_cli.run(args, environ)
     if args.tool == "pretrain":
         return pretrain_cli.run(args)
+    if args.tool == "tune":
+        return tuning_cli.run(args)
     if args.tool == "rehearse":
         return training_cli.run_rehearse(args)
     if args.tool == "evaluate":
