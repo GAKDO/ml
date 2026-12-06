@@ -1,7 +1,7 @@
 """`trace-ml tune split|search|final|args`: 재학습 전에 학습 인자를 자동으로 고른다.
 
     trace-ml tune search --data <타일 데이터셋> --base <best.pt> --out D:\\trace\\tune\\v004
-    trace-ml tune final  --data <타일 데이터셋> --base <best.pt> --out D:\\trace\\tune\\v004
+    trace-ml tune final  --data <타일 데이터셋> --base <best.pt> --out D:\\trace\\tune\\v004 --model-version <이름>
     trace-ml tune args   --out D:\\trace\\tune\\v004      (자동 재학습 설정 trainArgs에 넣을 옵션)
 """
 
@@ -27,7 +27,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     t.add_argument("--hours", type=float, help="이 시간이 지나면 새 시도를 시작하지 않음")
     t.add_argument("--epochs", type=int, default=30)
     t.add_argument("--patience", type=int, default=10)
-    t.add_argument("--model-version", help="final 평가 결과에 남길 modelVersion")
+    t.add_argument("--model-version", help="final 평가 결과에 남길 modelVersion(final에서 필수, retrain gate가 읽음)")
 
 
 def _need(args: argparse.Namespace, *names: str) -> None:
@@ -46,6 +46,9 @@ def run(args: argparse.Namespace, train_eval: TrainEval | None = None) -> int:
             print(" ".join(doc["best"]["trainArgs"]))
             return 0
         _need(args, "data", "base")
+        if args.command == "final" and not args.model_version:
+            # 버전이 비면 retrain gate가 후보를 거부하므로, 한 시간 가까이 학습하기 전에 멈춘다
+            raise TuneError("final에는 --model-version이 필요함")
         split_dir = args.out / "holdout"
         if args.command == "split":
             s = make_holdout(args.data, split_dir, args.holdout)
@@ -70,8 +73,7 @@ def run(args: argparse.Namespace, train_eval: TrainEval | None = None) -> int:
         doc = json.loads((args.out / "best.json").read_text(encoding="utf-8"))
         result = fn(doc["best"]["params"], args.data, "final")
         report = result.report
-        if args.model_version:
-            report.model_version = args.model_version
+        report.model_version = args.model_version
         target = args.out / "eval-final.json"
         target.write_text(report.to_json(), encoding="utf-8")
         f, p = report.face, report.photo

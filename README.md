@@ -50,7 +50,7 @@ v001~v004의 학습 인자(에포크·학습률·백본 고정·증강 6종)는 
 
 ```powershell
 trace-ml tune search --data $HOME\.cache\trace-ml\datasets\v004-tile640 --base D:\trace\pretrain\aihub\runs\pretrain\weights\best.pt --out D:\trace\tune\v004 --trials 20 --hours 6
-trace-ml tune final  --data $HOME\.cache\trace-ml\datasets\v004-tile640 --base D:\trace\pretrain\aihub\runs\pretrain\weights\best.pt --out D:\trace\tune\v004
+trace-ml tune final  --data $HOME\.cache\trace-ml\datasets\v004-tile640 --base D:\trace\pretrain\aihub\runs\pretrain\weights\best.pt --out D:\trace\tune\v004 --model-version yolo11m-aihub-tuned-v004
 trace-ml tune args   --out D:\trace\tune\v004
 ```
 

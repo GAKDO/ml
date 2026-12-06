@@ -110,6 +110,35 @@ def test_고른_인자를_train_옵션으로_바꾸고_겹치면_탐색_결과�
     assert "degrees=15" not in merged and "--freeze" not in merged and "degrees=3" in merged
 
 
+# [상황] 자동 재학습 trainArgs가 --opt=값 형식이고, 탐색은 optimizer auto·freeze 0을 골랐다.
+# [기대] 등호로 붙인 옵션도 같은 인자로 보고 지우며, auto면 남은 --lr0도 지운다(남으면 train이 AdamW를 강제함).
+def test_등호_옵션과_auto일_때의_lr0도_탐색_결과로_대체된다(tmp_path: Path):
+    best = tmp_path / "best.json"
+    best.write_text(json.dumps({"best": {"params": {"optimizer": "auto", "freeze": 0, "degrees": 3.0}}}),
+                    encoding="utf-8")
+    merged = merge_train_args(["--set=degrees=15", "--freeze=5", "--optimizer=SGD", "--lr0", "0.0005",
+                               "--lr0=0.001", "--set=hsv_v=0.6"], best)
+    assert merged == ["--set=hsv_v=0.6", "--set", "degrees=3"]
+
+
+# [상황] 라벨에 맞는 사진이 없어 분할이 실패한 뒤 사진을 채워 다시 돌린다. 그 뒤 원본 라벨이 같은 경로에서 바뀐다.
+# [기대] 실패는 아무 폴더도 남기지 않아 다음 실행이 되고, 원본이 바뀌면 옛 분할을 다시 쓰지 않는다.
+def test_분할_실패는_흔적을_남기지_않고_원본이_바뀌면_옛_분할을_쓰지_않는다(tmp_path: Path):
+    src = tile_dataset(tmp_path / "v004")
+    img = src / "images" / "train" / "MB07_KB_L1_CAM1_01_x0_y0.jpg"
+    img.unlink()
+    with pytest.raises(TuneError, match="사진이 없음"):
+        make_holdout(src, tmp_path / "holdout", ["MB07"])
+    assert not (tmp_path / "holdout").exists() and not (tmp_path / "holdout.partial").exists()
+    img.write_bytes(b"jpg")
+    s = make_holdout(src, tmp_path / "holdout", ["MB07"])
+    assert s.val_tiles == 2 and make_holdout(src, tmp_path / "holdout", ["MB07"]) == s
+    (src / "labels" / "train" / "MB07_KB_L1_CAM1_01_x0_y0.txt").write_text("0 0.5 0.5 0.6 0.5 0.6 0.6\n",
+                                                                          encoding="utf-8")
+    with pytest.raises(TuneError, match="라벨이"):
+        make_holdout(src, tmp_path / "holdout", ["MB07"])
+
+
 # [상황] 가짜 학습으로 4번 탐색한다.
 # [기대] 첫 시도는 지금 모델(v004) 설정이고, best.json·trials.csv가 남으며, 학습은 탐색용 검증 폴더로만 한다.
 #        같은 명령을 다시 돌리면 이미 끝난 시도는 다시 하지 않는다.
@@ -123,7 +152,10 @@ def test_첫_시도는_지금_모델_설정이고_결과와_기록이_남는다(
     assert doc["best"]["score"] >= doc["baseline"]["score"] and doc["holdout"] == ["MB07", "MB10"]
     assert doc["best"]["trainArgs"] == to_train_args(doc["best"]["params"])
     assert (tmp_path / "tune" / "trials.csv").read_text(encoding="utf-8-sig").count("\n") == 5
-    search(split, tmp_path / "tune", fake_train_eval(seen), trials=4, timeout=None, meta={})
+    search(split, tmp_path / "tune", fake_train_eval(seen), trials=4, timeout=None, meta={"epochs": 3})
+    assert len(seen) == 4
+    with pytest.raises(TuneError, match="탐색 조건이 다름"):
+        search(split, tmp_path / "tune", fake_train_eval(seen), trials=6, timeout=None, meta={"epochs": 60})
     assert len(seen) == 4
 
 
@@ -154,5 +186,15 @@ def test_final은_원래_val로_재고_args는_옵션을_보인다(tmp_path: Pat
 # [기대] 학습을 시작하지 않고 1로 끝난다.
 def test_필요한_경로가_없으면_멈춘다(tmp_path: Path):
     ns = argparse.Namespace(command="search", out=tmp_path, data=tmp_path, base=None, holdout=["MB07"], trials=1,
+                            hours=None, epochs=1, patience=1, model_version=None)
+    assert tune_cli.run(ns, lambda *a: pytest.fail("학습하면 안 됨")) == 1
+
+
+# [상황] final에 --model-version을 빼먹는다.
+# [기대] 학습 전에 1로 끝난다(버전이 비면 retrain gate가 후보를 거부하므로).
+def test_final은_modelVersion이_없으면_학습하지_않는다(tmp_path: Path):
+    base = tmp_path / "base.pt"
+    base.write_bytes(b"pt")
+    ns = argparse.Namespace(command="final", out=tmp_path, data=tmp_path, base=base, holdout=["MB07"], trials=1,
                             hours=None, epochs=1, patience=1, model_version=None)
     assert tune_cli.run(ns, lambda *a: pytest.fail("학습하면 안 됨")) == 1

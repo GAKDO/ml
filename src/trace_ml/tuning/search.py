@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -65,56 +66,79 @@ def _device(stem: str) -> str:
     return parse_tile(stem)[1].split("_")[0]
 
 
+def _fingerprint(src: Path, stems: Sequence[str]) -> str:
+    """원본 train 라벨(이름·내용)과 data.yaml의 지문. 같은 경로에 데이터셋을 다시 만들면 달라진다."""
+    h = hashlib.sha256((src / "data.yaml").read_bytes())
+    for stem in stems:
+        h.update(stem.encode("utf-8") + b"\0")
+        h.update((src / "labels" / "train" / f"{stem}.txt").read_bytes() + b"\0")
+    return h.hexdigest()
+
+
 def make_holdout(src: Path, out: Path, holdout: Sequence[str]) -> HoldoutSplit:
     """src(타일 데이터셋)의 train을 기기 단위로 다시 나눈다. holdout 기기 → val, 나머지 → train. 원래 val은 안 씀.
 
-    사진은 하드 링크(안 되면 복사)라 디스크를 거의 쓰지 않는다. 같은 out을 다시 주면 기록(holdout.json)을 확인하고 그대로 쓴다.
+    사진은 하드 링크(안 되면 복사)라 디스크를 거의 쓰지 않는다. 같은 out을 다시 주면 기록(holdout.json)의
+    원본 경로·기기·원본 지문이 모두 같을 때만 그대로 쓴다. 분할은 임시 폴더에서 끝까지 만든 뒤 out으로 옮겨,
+    중간에 실패해도 반쯤 만든 폴더가 다음 실행을 막지 않는다.
     """
     wanted = tuple(sorted(set(holdout)))
     if not wanted:
         raise TuneError("탐색용 검증 기기를 하나 이상 주세요")
+    labels, images = src / "labels" / "train", src / "images" / "train"
+    stems = sorted(p.stem for p in labels.glob("*.txt"))
+    if not stems:
+        raise TuneError(f"train 라벨이 없음: {labels}")
     manifest = out / MANIFEST
     if manifest.is_file():
         doc = json.loads(manifest.read_text(encoding="utf-8"))
         if doc["source"] != str(src) or tuple(doc["holdout"]) != wanted:
             raise TuneError(f"{out}은 다른 원본·기기로 만든 폴더: {doc['source']} {doc['holdout']}")
+        # 지문이 없는 기록은 지문을 넣기 전(12/2)에 만든 것이라 비교할 수 없어 그대로 쓴다
+        if "sourceFingerprint" in doc and doc["sourceFingerprint"] != _fingerprint(src, stems):
+            raise TuneError(f"{src}의 라벨이 {out}을 만든 뒤 바뀜: 새 --out 폴더를 주세요")
         return HoldoutSplit(out, doc["source"], wanted, doc["trainTiles"], doc["valTiles"], doc["valDefectTiles"])
     if out.exists() and any(out.iterdir()):
         raise TuneError(f"비어 있지 않은 폴더라 쓰지 않음: {out}")
-    labels, images = src / "labels" / "train", src / "images" / "train"
-    stems = sorted(p.stem for p in labels.glob("*.txt"))
-    if not stems:
-        raise TuneError(f"train 라벨이 없음: {labels}")
     devices = {_device(s) for s in stems}
     missing = [d for d in wanted if d not in devices]
     if missing:
         raise TuneError(f"train에 없는 기기: {', '.join(missing)} (있는 기기: {', '.join(sorted(devices))})")
     if devices <= set(wanted):
         raise TuneError("train 기기를 모두 떼어 내면 학습할 사진이 없음")
+    no_image = [s for s in stems if not (images / f"{s}.jpg").is_file()]
+    if no_image:
+        raise TuneError(f"라벨에 맞는 사진이 없음 {len(no_image)}개: {images / (no_image[0] + '.jpg')} 등")
+    names = yaml.safe_load((src / "data.yaml").read_text(encoding="utf-8"))["names"]
+    tmp = out.with_name(out.name + ".partial")
+    if tmp.exists():
+        shutil.rmtree(tmp)
     counts = {"train": 0, "val": 0, "defect": 0}
     for split in ("train", "val"):
-        (out / "images" / split).mkdir(parents=True, exist_ok=True)
-        (out / "labels" / split).mkdir(parents=True, exist_ok=True)
+        (tmp / "images" / split).mkdir(parents=True, exist_ok=True)
+        (tmp / "labels" / split).mkdir(parents=True, exist_ok=True)
     for stem in stems:
         split = "val" if _device(stem) in wanted else "train"
         img = images / f"{stem}.jpg"
-        if not img.is_file():
-            raise TuneError(f"라벨에 맞는 사진이 없음: {img}")
-        dest = out / "images" / split / img.name
+        dest = tmp / "images" / split / img.name
         try:
             os.link(img, dest)
         except OSError:
             shutil.copy2(img, dest)
         text = (labels / f"{stem}.txt").read_text(encoding="utf-8")
-        (out / "labels" / split / f"{stem}.txt").write_text(text, encoding="utf-8")
+        (tmp / "labels" / split / f"{stem}.txt").write_text(text, encoding="utf-8")
         counts[split] += 1
         counts["defect"] += split == "val" and bool(text.strip())
-    names = yaml.safe_load((src / "data.yaml").read_text(encoding="utf-8"))["names"]
-    (out / "data.yaml").write_text(yaml.safe_dump({"path": str(out), "train": "images/train", "val": "images/val",
+    (tmp / "data.yaml").write_text(yaml.safe_dump({"path": str(out), "train": "images/train", "val": "images/val",
                                                    "names": names}, allow_unicode=True), encoding="utf-8")
-    manifest.write_text(json.dumps({"source": str(src), "holdout": list(wanted), "trainTiles": counts["train"],
-                                    "valTiles": counts["val"], "valDefectTiles": counts["defect"]},
-                                   ensure_ascii=False, indent=2), encoding="utf-8")
+    (tmp / MANIFEST).write_text(json.dumps({"source": str(src), "holdout": list(wanted),
+                                            "sourceFingerprint": _fingerprint(src, stems),
+                                            "trainTiles": counts["train"], "valTiles": counts["val"],
+                                            "valDefectTiles": counts["defect"]},
+                                           ensure_ascii=False, indent=2), encoding="utf-8")
+    if out.exists():
+        out.rmdir()  # 위에서 비어 있음을 확인함
+    tmp.rename(out)
     return HoldoutSplit(out, str(src), wanted, counts["train"], counts["val"], counts["defect"])
 
 
@@ -171,11 +195,16 @@ def to_train_args(params: dict[str, Any]) -> list[str]:
 
 
 def _option_keys(args: list[str]) -> list[tuple[str, list[str]]]:
-    """옵션 목록을 (키, 토큰들)로 묶는다. --set k=v의 키는 k, 나머지는 옵션 이름."""
+    """옵션 목록을 (키, 토큰들)로 묶는다. --set k=v·--set=k=v의 키는 k, 나머지는 옵션 이름(--lr0=0.001도 --lr0)."""
     groups: list[tuple[str, list[str]]] = []
     i = 0
     while i < len(args):
         tok = args[i]
+        if tok.startswith("--") and "=" in tok:  # 값을 등호로 붙인 토큰 하나
+            name, _, value = tok.partition("=")
+            groups.append((value.partition("=")[0] if name == "--set" else name, [tok]))
+            i += 1
+            continue
         has_value = i + 1 < len(args) and not args[i + 1].startswith("--")
         toks = args[i:i + 2] if has_value else [tok]
         key = toks[1].partition("=")[0] if tok == "--set" and has_value else tok
@@ -193,6 +222,8 @@ def merge_train_args(base: list[str], best_json: Path) -> list[str]:
     params: dict[str, Any] = doc["best"]["params"]
     tuned = to_train_args(params)
     keys = set(params) | {_FLAG_TO_KEY.get(k, k) for k, _ in _option_keys(tuned)}
+    if "optimizer" in params:
+        keys.add("lr0")  # auto를 고르면 lr0가 없다. 남은 lr0는 train이 AdamW를 강제하게 만든다
     kept = [t for k, toks in _option_keys(base) if _FLAG_TO_KEY.get(k, k) not in keys for t in toks]
     return kept + tuned
 
@@ -246,9 +277,16 @@ def search(split: HoldoutSplit, out: Path, train_eval: TrainEval, *, trials: int
     study = optuna.create_study(study_name="tune", storage=f"sqlite:///{(out / 'study.db').as_posix()}",
                                 direction="maximize", sampler=optuna.samplers.TPESampler(seed=0),
                                 load_if_exists=True)
+    meta = {**meta, "holdout": list(split.holdout), "holdoutData": str(split.root)}
+    # 점수는 같은 조건끼리만 비교할 수 있다. 조건이 다르면 같은 study를 이어 쓰지 않는다
+    conditions = {k: meta.get(k) for k in ("data", "base", "epochs", "patience", "holdout")}
+    saved = study.user_attrs.get("conditions")
+    if saved is None:  # 새 study, 또는 조건을 저장하기 전(12/2)에 만든 study
+        study.set_user_attr("conditions", conditions)
+    elif saved != conditions:
+        raise TuneError(f"{out}의 탐색 조건이 다름(저장 {saved}, 지금 {conditions}): 새 --out 폴더를 주세요")
     if with_baseline and not study.trials:
         study.enqueue_trial({k: v for k, v in BASELINE.items()}, user_attrs={"baseline": True})
-    meta = {**meta, "holdout": list(split.holdout), "holdoutData": str(split.root)}
 
     def objective(trial: Any) -> float:
         params = suggest(trial)
